@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shorty — Observability</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <style>
+    *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+    :root{
+      --bg-0:#111317;--bg-1:#181a1f;--bg-2:#1e2127;--bg-3:#262a31;
+      --border:#2a2e36;--border-h:#363b44;
+      --t1:#e1e4e8;--t2:#8b949e;--t3:#545d68;
+      --blue:#3b82f6;--green:#22c55e;--yellow:#eab308;--orange:#f97316;
+      --red:#ef4444;--purple:#a78bfa;--cyan:#22d3ee;--pink:#ec4899;
+      --r:6px;
+    }
+    html{font-size:14px}
+    body{font-family:'Inter',system-ui,sans-serif;background:var(--bg-0);color:var(--t1);line-height:1.5;min-height:100vh;-webkit-font-smoothing:antialiased}
+
+    /* ── Nav ── */
+    .nav{display:flex;align-items:center;justify-content:space-between;height:52px;padding:0 24px;background:var(--bg-1);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:100}
+    .nav-l{display:flex;align-items:center;gap:10px}
+    .nav-logo{width:26px;height:26px;background:var(--blue);border-radius:4px;display:grid;place-items:center;font-weight:600;font-size:13px;color:#fff}
+    .nav-t{font-size:15px;font-weight:600;color:var(--t1)}
+    .nav-sep{color:var(--t3)}
+    .nav-sub{font-size:14px;font-weight:400;color:var(--t2)}
+    .nav-r{display:flex;align-items:center;gap:14px}
+    .nav-pill{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--t2);background:var(--bg-2);padding:4px 12px;border-radius:14px;border:1px solid var(--border)}
+    .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+    .dot.off{background:var(--red)}
+
+    /* ── Layout ── */
+    .wrap{max-width:1480px;margin:0 auto;padding:16px 24px 48px}
+    .g{display:grid;gap:12px;margin-bottom:12px}
+    .g5{grid-template-columns:repeat(5,1fr)}
+    .g4{grid-template-columns:repeat(4,1fr)}
+    .g3{grid-template-columns:repeat(3,1fr)}
+    .g21{grid-template-columns:2fr 1fr}
+    .g2{grid-template-columns:1fr 1fr}
+    .g12{grid-template-columns:1fr 2fr}
+    .g1{grid-template-columns:1fr}
+
+    /* ── Panel ── */
+    .p{background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r);display:flex;flex-direction:column;overflow:hidden}
+    .ph{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--border);min-height:40px}
+    .pt{font-size:14px;font-weight:500;color:var(--t1)}
+    .pt-r{font-size:12px;color:var(--t3);font-family:'IBM Plex Mono',monospace}
+    .pb{padding:14px 16px;flex:1}
+    .pb-0{padding:0;flex:1}
+
+    /* ── Stat ── */
+    .sv{font-size:32px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums;font-family:'IBM Plex Mono',monospace}
+    .sl{font-size:12px;color:var(--t3);margin-top:4px}
+    .c-b{color:var(--blue)}.c-g{color:var(--green)}.c-y{color:var(--yellow)}.c-r{color:var(--red)}.c-c{color:var(--cyan)}.c-p{color:var(--purple)}.c-o{color:var(--orange)}.c-pk{color:var(--pink)}
+
+    /* ── Percentile bar ── */
+    .pct-row{display:flex;align-items:center;gap:10px;margin-top:8px}
+    .pct-label{font-size:12px;color:var(--t3);width:28px;text-align:right}
+    .pct-bar{flex:1;height:6px;background:var(--bg-3);border-radius:3px;overflow:hidden}
+    .pct-fill{height:100%;border-radius:3px;transition:width .3s}
+
+    /* ── Progress ring ── */
+    .ring-wrap{display:flex;align-items:center;gap:16px}
+    .ring-svg{transform:rotate(-90deg)}
+    .ring-bg{fill:none;stroke:var(--bg-3);stroke-width:5}
+    .ring-fg{fill:none;stroke-width:5;stroke-linecap:round;transition:stroke-dashoffset .5s}
+    .ring-center{font-size:16px;font-weight:600;font-family:'IBM Plex Mono',monospace;color:var(--t1)}
+    .ring-sub{font-size:13px;color:var(--t3)}
+
+    /* ── Chart ── */
+    .ch{position:relative;height:180px}
+
+    /* ── Table ── */
+    .tb{width:100%;border-collapse:collapse;font-size:13px}
+    .tb th{text-align:left;padding:8px 14px;font-weight:500;font-size:12px;color:var(--t2);background:var(--bg-2);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:1}
+    .tb td{padding:8px 14px;border-bottom:1px solid var(--border);font-family:'IBM Plex Mono',monospace;font-size:13px;white-space:nowrap}
+    .tb tr:hover td{background:var(--bg-2)}
+    .tb tr:last-child td{border-bottom:none}
+
+    /* ── Tags ── */
+    .tag{display:inline-block;padding:2px 6px;border-radius:3px;font-size:12px;font-weight:500;font-family:'IBM Plex Mono',monospace}
+    .t-get{background:rgba(34,197,94,.12);color:var(--green)}
+    .t-post{background:rgba(234,179,8,.12);color:var(--yellow)}
+    .t-put{background:rgba(59,130,246,.12);color:var(--blue)}
+    .t-delete{background:rgba(239,68,68,.12);color:var(--red)}
+    .t-patch{background:rgba(167,139,250,.12);color:var(--purple)}
+    .t-options,.t-head{background:rgba(84,93,104,.12);color:var(--t3)}
+
+    .badge{display:inline-block;padding:2px 8px;border-radius:12px;font-size:12px;font-weight:500}
+    .b-on{background:rgba(34,197,94,.1);color:var(--green)}
+    .b-off{background:rgba(239,68,68,.1);color:var(--red)}
+
+    .code-2{color:var(--green)}.code-3{color:var(--blue)}.code-4{color:var(--yellow)}.code-5{color:var(--red);font-weight:600}
+
+    /* ── Feed scroll ── */
+    .fscroll{max-height:400px;overflow-y:auto}
+    .fscroll::-webkit-scrollbar{width:6px}
+    .fscroll::-webkit-scrollbar-thumb{background:var(--border-h);border-radius:3px}
+    @keyframes fr{from{background:rgba(59,130,246,.1)}to{background:transparent}}
+    .tb tr.nr{animation:fr .6s ease-out}
+
+    /* ── Metric grid ── */
+    .mg{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--border)}
+    .mc{background:var(--bg-1);padding:14px 16px}
+    .mc-l{font-size:13px;color:var(--t2);margin-bottom:4px}
+    .mc-v{font-size:24px;font-weight:600;font-family:'IBM Plex Mono',monospace;color:var(--t1)}
+
+    /* ── Bar chart (horizontal) ── */
+    .hbar{display:flex;flex-direction:column;gap:6px}
+    .hbar-row{display:flex;align-items:center;gap:10px}
+    .hbar-label{font-size:13px;color:var(--t1);width:100px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'IBM Plex Mono',monospace}
+    .hbar-track{flex:1;height:8px;background:var(--bg-3);border-radius:4px;overflow:hidden}
+    .hbar-fill{height:100%;border-radius:4px;transition:width .3s}
+    .hbar-val{font-size:13px;color:var(--t2);width:40px;text-align:right;font-family:'IBM Plex Mono',monospace}
+
+    .empty{text-align:center;padding:32px 16px;color:var(--t3);font-size:14px}
+
+    @media(max-width:1100px){.g5,.g4{grid-template-columns:repeat(2,1fr)}.g21,.g12{grid-template-columns:1fr}.g3{grid-template-columns:1fr 1fr}}
+    @media(max-width:640px){.g5,.g4,.g3,.g2{grid-template-columns:1fr}.wrap{padding:10px 14px 28px}}
+  </style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-l">
+    <div class="nav-logo">S</div>
+    <span class="nav-t">Shorty</span>
+    <span class="nav-sep">/</span>
+    <span class="nav-sub">Observability</span>
+  </div>
+  <div class="nav-r">
+    <div class="nav-pill" id="uptimePill">-</div>
+    <div class="nav-pill"><span class="dot" id="connDot"></span><span id="connText">Connecting</span></div>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <!-- Row 1: Key metrics -->
+  <div class="g g5" id="row1">
+    <div class="p"><div class="ph"><span class="pt">Requests</span></div><div class="pb"><div class="sv c-b" id="totalReq">0</div><div class="sl">total since start</div></div></div>
+    <div class="p"><div class="ph"><span class="pt">Errors</span><span class="pt-r" id="errPct">0.0%</span></div><div class="pb"><div class="sv c-r" id="errCount">0</div><div class="sl">4xx + 5xx responses</div></div></div>
+    <div class="p"><div class="ph"><span class="pt">Avg latency</span></div><div class="pb"><div class="sv c-y" id="avgLat">0<span style="font-size:12px;font-weight:400;color:var(--t3)"> ms</span></div><div class="sl">across all routes</div></div></div>
+    <div class="p"><div class="ph"><span class="pt">P95 latency</span></div><div class="pb"><div class="sv c-o" id="p95Lat">0<span style="font-size:12px;font-weight:400;color:var(--t3)"> ms</span></div><div class="sl">95th percentile</div></div></div>
+    <div class="p"><div class="ph"><span class="pt">Bandwidth</span></div><div class="pb"><div class="sv c-c" id="bandwidth">0<span style="font-size:12px;font-weight:400;color:var(--t3)"> B</span></div><div class="sl">total transferred</div></div></div>
+  </div>
+
+  <!-- Row 2: Traffic chart + Methods + Latency percentiles -->
+  <div class="g g3">
+    <div class="p" style="grid-column:span 2"><div class="ph"><span class="pt">Traffic</span><span class="pt-r" id="rpsLabel">0 req/s</span></div><div class="pb"><div class="ch"><canvas id="rpmChart"></canvas></div></div></div>
+    <div class="p">
+      <div class="ph"><span class="pt">Latency percentiles</span></div>
+      <div class="pb">
+        <div style="display:flex;justify-content:space-around;text-align:center;margin-bottom:12px">
+          <div><div class="sv" style="font-size:18px;color:var(--green)" id="p50v">0</div><div class="sl">p50</div></div>
+          <div><div class="sv" style="font-size:18px;color:var(--yellow)" id="p95v">0</div><div class="sl">p95</div></div>
+          <div><div class="sv" style="font-size:18px;color:var(--red)" id="p99v">0</div><div class="sl">p99</div></div>
+        </div>
+        <div id="pctBars">
+          <div class="pct-row"><span class="pct-label">p50</span><div class="pct-bar"><div class="pct-fill" id="p50bar" style="width:0;background:var(--green)"></div></div></div>
+          <div class="pct-row"><span class="pct-label">p95</span><div class="pct-bar"><div class="pct-fill" id="p95bar" style="width:0;background:var(--yellow)"></div></div></div>
+          <div class="pct-row"><span class="pct-label">p99</span><div class="pct-bar"><div class="pct-fill" id="p99bar" style="width:0;background:var(--red)"></div></div></div>
+        </div>
+        <div style="margin-top:14px">
+          <div class="ph" style="padding:0 0 6px;border:none"><span class="pt">Methods</span></div>
+          <div class="ch" style="height:120px"><canvas id="methodChart"></canvas></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Row 3: System + PM2 + Cloudflare -->
+  <div class="g g3">
+    <div class="p">
+      <div class="ph"><span class="pt">System</span><span class="pt-r" id="sysHost">-</span></div>
+      <div class="pb" id="sysContent">
+        <div class="ring-wrap" style="margin-bottom:12px">
+          <svg class="ring-svg" width="52" height="52"><circle class="ring-bg" cx="26" cy="26" r="20"/><circle class="ring-fg" id="cpuRing" cx="26" cy="26" r="20" stroke="var(--blue)" stroke-dasharray="125.6" stroke-dashoffset="125.6"/></svg>
+          <div><div class="ring-center c-b" id="cpuVal">0%</div><div class="ring-sub">CPU</div></div>
+          <svg class="ring-svg" width="52" height="52" style="margin-left:8px"><circle class="ring-bg" cx="26" cy="26" r="20"/><circle class="ring-fg" id="memRing" cx="26" cy="26" r="20" stroke="var(--purple)" stroke-dasharray="125.6" stroke-dashoffset="125.6"/></svg>
+          <div><div class="ring-center c-p" id="memVal">0%</div><div class="ring-sub">Memory</div></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+          <div><div class="sl">Load (1m)</div><div style="font-family:'IBM Plex Mono',monospace;font-size:12px" id="load1">-</div></div>
+          <div><div class="sl">Load (5m)</div><div style="font-family:'IBM Plex Mono',monospace;font-size:12px" id="load5">-</div></div>
+          <div><div class="sl">Cores</div><div style="font-family:'IBM Plex Mono',monospace;font-size:12px" id="cores">-</div></div>
+          <div><div class="sl">Uptime</div><div style="font-family:'IBM Plex Mono',monospace;font-size:12px" id="sysUp">-</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="p">
+      <div class="ph"><span class="pt">PM2 processes</span></div>
+      <div class="pb-0" id="pm2Content"><div class="empty">Waiting for data</div></div>
+    </div>
+    <div class="p">
+      <div class="ph"><span class="pt">Cloudflare tunnel</span></div>
+      <div class="pb-0" id="cfContent"><div class="empty">Waiting for data</div></div>
+    </div>
+  </div>
+
+  <!-- Row 4: Top routes + Top IPs + Status codes -->
+  <div class="g g3">
+    <div class="p">
+      <div class="ph"><span class="pt">Top routes</span></div>
+      <div class="pb-0 fscroll" id="routesContent"><div class="empty">No data yet</div></div>
+    </div>
+    <div class="p">
+      <div class="ph"><span class="pt">Top IPs</span></div>
+      <div class="pb" id="ipsContent"><div class="empty">No data yet</div></div>
+    </div>
+    <div class="p">
+      <div class="ph"><span class="pt">Status codes</span></div>
+      <div class="pb" id="statusContent"><div class="empty">No data yet</div></div>
+    </div>
+  </div>
+
+  <!-- Row 5: Live feed -->
+  <div class="g g1">
+    <div class="p">
+      <div class="ph"><span class="pt">Live request feed</span><span class="pt-r" id="feedCt"></span></div>
+      <div class="pb-0">
+        <div class="fscroll" id="feedWrap">
+          <table class="tb">
+            <thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Latency</th><th>IP</th><th>Location</th><th>Source</th></tr></thead>
+            <tbody id="feedBody"></tbody>
+          </table>
+          <div class="empty" id="feedEmpty">No requests yet</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var mono = "'IBM Plex Mono',monospace";
+
+  function flag(c){if(!c||c.length!==2)return'\u{1f30d}';return String.fromCodePoint(...[...c.toUpperCase()].map(x=>0x1F1E6+x.charCodeAt(0)-65))}
+  function ftime(ts){return new Date(ts).toLocaleTimeString('en-US',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+  function fbytes(b){if(!b)return'0 B';var k=1024,s=['B','KB','MB','GB','TB'];var i=Math.floor(Math.log(b)/Math.log(k));return parseFloat((b/Math.pow(k,i)).toFixed(1))+' '+s[i]}
+  function fup(s){if(s<60)return s+'s';if(s<3600)return Math.floor(s/60)+'m';if(s<86400)return Math.floor(s/3600)+'h '+Math.floor((s%3600)/60)+'m';return Math.floor(s/86400)+'d '+Math.floor((s%86400)/3600)+'h'}
+  function fupMs(ms){if(!ms)return'-';return fup(Math.floor((Date.now()-ms)/1000))}
+  function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
+  function sc(c){if(c>=500)return'code-5';if(c>=400)return'code-4';if(c>=300)return'code-3';return'code-2'}
+  function rc(ms){if(ms==null)return'';if(ms<100)return'rt-fast';if(ms<500)return'rt-mid';return'rt-slow'}
+
+  // Charts
+  var gc='rgba(255,255,255,0.03)',tc='#545d68';
+  var ttip={backgroundColor:'#262a31',titleColor:'#e1e4e8',bodyColor:'#8b949e',borderColor:'#363b44',borderWidth:1,padding:10,bodyFont:{family:mono,size:12}};
+  var rpmChart=null,methodChart=null;
+
+  try{
+    rpmChart=new Chart(document.getElementById('rpmChart').getContext('2d'),{
+      type:'line',
+      data:{labels:['-9m','-8m','-7m','-6m','-5m','-4m','-3m','-2m','-1m','now'],datasets:[
+        {label:'2xx',data:new Array(10).fill(0),borderColor:'#22c55e',backgroundColor:'rgba(34,197,94,0.05)',borderWidth:1.5,fill:true,tension:.3,pointRadius:0,pointHitRadius:8},
+        {label:'3xx',data:new Array(10).fill(0),borderColor:'#3b82f6',backgroundColor:'rgba(59,130,246,0.03)',borderWidth:1,fill:false,tension:.3,pointRadius:0,borderDash:[3,3]},
+        {label:'4xx',data:new Array(10).fill(0),borderColor:'#eab308',backgroundColor:'transparent',borderWidth:1,fill:false,tension:.3,pointRadius:0,borderDash:[2,2]},
+        {label:'5xx',data:new Array(10).fill(0),borderColor:'#ef4444',backgroundColor:'transparent',borderWidth:1,fill:false,tension:.3,pointRadius:0}
+      ]},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:true,position:'top',align:'end',labels:{color:'#8b949e',font:{size:12,family:'Inter'},padding:10,usePointStyle:true,pointStyle:'line',boxWidth:16,boxHeight:0}},tooltip:ttip},
+        scales:{x:{grid:{color:gc,drawBorder:false},ticks:{color:tc,font:{size:11}}},y:{beginAtZero:true,grid:{color:gc,drawBorder:false},ticks:{color:tc,font:{size:11},precision:0}}},interaction:{intersect:false,mode:'index'}}
+    });
+
+    methodChart=new Chart(document.getElementById('methodChart').getContext('2d'),{
+      type:'doughnut',
+      data:{labels:['GET','POST','PUT','DELETE','PATCH','OTHER'],datasets:[{data:[0,0,0,0,0,0],backgroundColor:['#22c55e','#eab308','#3b82f6','#ef4444','#a78bfa','#545d68'],borderColor:'#1e2127',borderWidth:2,hoverOffset:2}]},
+      options:{responsive:true,maintainAspectRatio:false,cutout:'65%',plugins:{legend:{display:true,position:'right',labels:{color:'#8b949e',font:{size:12},padding:8,usePointStyle:true,pointStyle:'circle',boxWidth:8}},tooltip:ttip}}
+    });
+  }catch(e){console.error('Charts:',e)}
+
+  // State
+  var ws=null,wsOk=false,rtimer=null,MAX=80,feedN=0,seen=new Set(),lastPoll=0;
+
+  function updateStats(s){
+    try{
+      document.getElementById('totalReq').textContent=(s.totalRequests||0).toLocaleString();
+      document.getElementById('errCount').textContent=(s.errorCount||0).toLocaleString();
+      document.getElementById('errPct').textContent=(s.errorRate||'0.0')+'%';
+      document.getElementById('avgLat').innerHTML=(s.avgResponseTime||0)+'<span style="font-size:12px;font-weight:400;color:var(--t3)"> ms</span>';
+      document.getElementById('p95Lat').innerHTML=(s.p95||0)+'<span style="font-size:12px;font-weight:400;color:var(--t3)"> ms</span>';
+
+      var bw=s.totalBytes||0;
+      document.getElementById('bandwidth').innerHTML=fbytes(bw);
+
+      // Percentiles
+      document.getElementById('p50v').textContent=(s.p50||0)+'ms';
+      document.getElementById('p95v').textContent=(s.p95||0)+'ms';
+      document.getElementById('p99v').textContent=(s.p99||0)+'ms';
+      var mx=Math.max(s.p99||1,1);
+      document.getElementById('p50bar').style.width=Math.round((s.p50||0)/mx*100)+'%';
+      document.getElementById('p95bar').style.width=Math.round((s.p95||0)/mx*100)+'%';
+      document.getElementById('p99bar').style.width='100%';
+
+      // RPS
+      var rps=s.requestsPerSecond;
+      if(rps&&rps.length){var last=rps[rps.length-1]||0;document.getElementById('rpsLabel').textContent=last+' req/s'}
+
+      // Uptime
+      if(s.uptime){document.getElementById('uptimePill').textContent='Up '+fup(Math.floor(s.uptime/1000))}
+
+      // RPM chart with status series
+      if(rpmChart&&s.statusSeries){
+        rpmChart.data.datasets[0].data=s.statusSeries['2xx']||new Array(10).fill(0);
+        rpmChart.data.datasets[1].data=s.statusSeries['3xx']||new Array(10).fill(0);
+        rpmChart.data.datasets[2].data=s.statusSeries['4xx']||new Array(10).fill(0);
+        rpmChart.data.datasets[3].data=s.statusSeries['5xx']||new Array(10).fill(0);
+        rpmChart.update('none');
+      }
+      if(methodChart&&s.methodCounts){
+        var o=(s.methodCounts.OPTIONS||0)+(s.methodCounts.HEAD||0);
+        methodChart.data.datasets[0].data=[s.methodCounts.GET||0,s.methodCounts.POST||0,s.methodCounts.PUT||0,s.methodCounts.DELETE||0,s.methodCounts.PATCH||0,o];
+        methodChart.update('none');
+      }
+
+      // Top routes
+      if(s.topRoutes&&s.topRoutes.length){
+        var h='<table class="tb"><thead><tr><th>Path</th><th>Hits</th><th>Avg</th><th>Err</th></tr></thead><tbody>';
+        s.topRoutes.forEach(function(r){
+          h+='<tr><td style="max-width:140px;overflow:hidden;text-overflow:ellipsis">'+esc(r.path)+'</td><td>'+r.count+'</td><td>'+r.avgTime+'ms</td><td class="'+(r.errors?'c-r':'')+'">'+r.errors+'</td></tr>';
+        });
+        h+='</tbody></table>';
+        document.getElementById('routesContent').innerHTML=h;
+      }
+
+      // Top IPs
+      if(s.topIPs&&s.topIPs.length){
+        var mx2=s.topIPs[0].count||1;
+        var h2='<div class="hbar">';
+        s.topIPs.forEach(function(ip){
+          h2+='<div class="hbar-row"><span class="hbar-label">'+ip.ip+'</span><div class="hbar-track"><div class="hbar-fill" style="width:'+Math.round(ip.count/mx2*100)+'%;background:var(--blue)"></div></div><span class="hbar-val">'+ip.count+'</span></div>';
+        });
+        h2+='</div>';
+        document.getElementById('ipsContent').innerHTML=h2;
+      }
+
+      // Status codes
+      if(s.statusCounts&&Object.keys(s.statusCounts).length){
+        var total=Object.values(s.statusCounts).reduce(function(a,b){return a+b},0)||1;
+        var sorted=Object.entries(s.statusCounts).sort(function(a,b){return b[1]-a[1]});
+        var h3='<div class="hbar">';
+        sorted.forEach(function(e){
+          var code=e[0],cnt=e[1];
+          var col=code>=500?'var(--red)':code>=400?'var(--yellow)':code>=300?'var(--blue)':'var(--green)';
+          h3+='<div class="hbar-row"><span class="hbar-label">'+code+'</span><div class="hbar-track"><div class="hbar-fill" style="width:'+Math.round(cnt/total*100)+'%;background:'+col+'"></div></div><span class="hbar-val">'+cnt+'</span></div>';
+        });
+        h3+='</div>';
+        document.getElementById('statusContent').innerHTML=h3;
+      }
+    }catch(e){console.error('updateStats:',e)}
+  }
+
+  function updateSystem(m){
+    if(!m)return;
+    try{
+      document.getElementById('cpuVal').textContent=m.cpu+'%';
+      document.getElementById('memVal').textContent=m.memPercent+'%';
+      var circ=125.6;
+      document.getElementById('cpuRing').style.strokeDashoffset=circ-(m.cpu/100*circ);
+      document.getElementById('memRing').style.strokeDashoffset=circ-(parseFloat(m.memPercent)/100*circ);
+      document.getElementById('load1').textContent=m.loadAvg[0];
+      document.getElementById('load5').textContent=m.loadAvg[1];
+      document.getElementById('cores').textContent=m.cores;
+      document.getElementById('sysUp').textContent=fup(m.uptime);
+      document.getElementById('sysHost').textContent=m.hostname;
+    }catch(e){}
+  }
+
+  function addFeed(ev){
+    try{
+      var e=document.getElementById('feedEmpty');if(e)e.style.display='none';
+      feedN++;
+      document.getElementById('feedCt').textContent=feedN+' requests';
+      var tb=document.getElementById('feedBody');
+      var tr=document.createElement('tr');tr.className='nr';
+      var geo=ev.geo?flag(ev.geo.country)+' '+(ev.geo.city||''):'-';
+      var rt=ev.responseTime!=null?ev.responseTime+'ms':'-';
+      var mc=(ev.method||'').toLowerCase();
+      tr.innerHTML='<td style="color:var(--t3);font-size:10px">'+ftime(ev.timestamp)+'</td>'+
+        '<td><span class="tag t-'+mc+'">'+(ev.method||'-')+'</span></td>'+
+        '<td style="max-width:220px;overflow:hidden;text-overflow:ellipsis">'+esc(ev.path||'-')+'</td>'+
+        '<td><span class="'+sc(ev.status)+'">'+ev.status+'</span></td>'+
+        '<td class="'+rc(ev.responseTime)+'" style="font-size:11px">'+rt+'</td>'+
+        '<td style="color:var(--t2);font-size:10px">'+(ev.ip||'-')+'</td>'+
+        '<td style="color:var(--t2);font-size:11px;font-family:Inter,sans-serif">'+geo+'</td>'+
+        '<td style="color:var(--t3);font-size:10px;font-family:Inter,sans-serif">'+(ev.source||'-')+'</td>';
+      tb.insertBefore(tr,tb.firstChild);
+      while(tb.children.length>MAX)tb.removeChild(tb.lastChild);
+    }catch(e){console.error('addFeed:',e)}
+  }
+
+  function updatePm2(procs){
+    if(!procs||!procs.length)return;
+    try{
+      var c=document.getElementById('pm2Content');
+      var h='<table class="tb"><thead><tr><th>Name</th><th>Status</th><th>CPU</th><th>Mem</th><th>Restarts</th><th>Uptime</th></tr></thead><tbody>';
+      procs.forEach(function(p){
+        var bc=p.status==='online'?'b-on':'b-off';
+        h+='<tr><td style="font-weight:500;font-family:Inter,sans-serif">'+esc(p.name)+'</td>'+
+          '<td><span class="badge '+bc+'">'+p.status+'</span></td>'+
+          '<td>'+p.cpu+'%</td><td>'+fbytes(p.memory)+'</td><td>'+p.restarts+'</td><td style="color:var(--t2)">'+fupMs(p.uptime)+'</td></tr>';
+      });
+      h+='</tbody></table>';c.innerHTML=h;
+    }catch(e){}
+  }
+
+  function updateCF(metrics){
+    if(!metrics)return;
+    try{
+      var c=document.getElementById('cfContent');
+      var tr=0,as=0,rtt=[];
+      if(metrics.cloudflared_tunnel_total_requests) metrics.cloudflared_tunnel_total_requests.forEach(function(m){tr+=m.value});
+      if(metrics.cloudflared_tunnel_active_streams) metrics.cloudflared_tunnel_active_streams.forEach(function(m){as+=m.value});
+      if(metrics.quic_client_smoothed_rtt) metrics.quic_client_smoothed_rtt.forEach(function(m){rtt.push(m.value)});
+      var avgRtt=rtt.length?Math.round(rtt.reduce(function(a,b){return a+b},0)/rtt.length):'-';
+      c.innerHTML='<div class="mg">'+
+        '<div class="mc"><div class="mc-l">Requests</div><div class="mc-v">'+tr.toLocaleString()+'</div></div>'+
+        '<div class="mc"><div class="mc-l">Active streams</div><div class="mc-v">'+as+'</div></div>'+
+        '<div class="mc"><div class="mc-l">Avg RTT</div><div class="mc-v">'+avgRtt+'<span style="font-size:11px;color:var(--t3)"> ms</span></div></div>'+
+        '<div class="mc"><div class="mc-l">Status</div><div class="mc-v" style="font-size:13px;color:var(--green)">Connected</div></div></div>';
+    }catch(e){}
+  }
+
+  function handle(d){
+    switch(d.type){
+      case'snapshot':if(d.stats)updateStats(d.stats);if(d.pm2)updatePm2(d.pm2);if(d.cloudflare)updateCF(d.cloudflare);if(d.system)updateSystem(d.system);break;
+      case'request':if(!seen.has(d.timestamp)){seen.add(d.timestamp);addFeed(d)}break;
+      case'stats':updateStats(d);break;
+      case'pm2':updatePm2(d.processes);break;
+      case'cloudflare':updateCF(d.metrics);break;
+      case'system':updateSystem(d.metrics);break;
+    }
+  }
+
+  function connectWS(){
+    try{
+      ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host);
+      ws.onopen=function(){wsOk=true;document.getElementById('connDot').classList.remove('off');document.getElementById('connText').textContent='Live'};
+      ws.onclose=function(){wsOk=false;document.getElementById('connDot').classList.add('off');document.getElementById('connText').textContent='Reconnecting';rtimer=setTimeout(connectWS,3000)};
+      ws.onerror=function(){wsOk=false;ws.close()};
+      ws.onmessage=function(e){try{handle(JSON.parse(e.data))}catch(x){}};
+    }catch(e){}
+  }
+
+  function poll(){
+    fetch('/api/stats').then(function(r){return r.json()}).then(function(d){
+      if(d.stats)updateStats(d.stats);if(d.pm2)updatePm2(d.pm2);if(d.cloudflare)updateCF(d.cloudflare);if(d.system)updateSystem(d.system);
+      if(!wsOk){document.getElementById('connDot').classList.remove('off');document.getElementById('connText').textContent='Polling'}
+    }).catch(function(){if(!wsOk){document.getElementById('connDot').classList.add('off');document.getElementById('connText').textContent='Offline'}});
+
+    fetch('/api/recent'+(lastPoll?'?since='+lastPoll:'')).then(function(r){return r.json()}).then(function(d){
+      if(d.requests&&d.requests.length){d.requests.filter(function(r){return!seen.has(r.timestamp)}).reverse().forEach(function(r){seen.add(r.timestamp);addFeed(r)})}
+      lastPoll=Date.now();
+    }).catch(function(){});
+  }
+
+  connectWS();poll();setInterval(poll,2000);
+})();
+</script>
+</body>
+</html>
