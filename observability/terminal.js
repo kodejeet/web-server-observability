@@ -1,330 +1,175 @@
 const blessed = require('blessed')
-const contrib = require('blessed-contrib')
 const WebSocket = require('ws')
+const { bytes, uptime, value, time, tunnel } = require('./public/format')
 
-// ─── Screen Setup ───────────────────────────────────────
-const screen = blessed.screen({
-  smartCSR: true,
-  title: 'Shorty Observability Dashboard',
-  fullUnicode: true
+// Some tmux terminfo entries make blessed emit ACS letters for Unicode borders.
+if (process.env.TMUX && /utf-?8/i.test(process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || '')) {
+  process.env.NCURSES_NO_UTF8_ACS ??= '1'
+}
+const screen = blessed.screen({ title: 'Shorty · Observability', smartCSR: true, fullUnicode: true })
+const endpoint = process.env.SHORTY_OBS_WS || 'ws://127.0.0.1:4000'
+const header = blessed.box({ parent: screen, top: 0, height: 1, width: '100%', tags: true, style: { bg: '#24443e', fg: 'white' } })
+const metrics = blessed.box({ parent: screen, top: 2, height: 3, width: '100%', tags: true })
+const panel = blessed.box({
+  parent: screen, top: 5, bottom: 1, width: '100%', border: 'line', padding: { left: 1, right: 1 },
+  tags: true, wrap: false, scrollable: true, alwaysScroll: true,
+  style: { border: { fg: 'cyan' }, label: { fg: 'cyan', bold: true } }
 })
+const footer = blessed.box({ parent: screen, bottom: 0, height: 1, width: '100%', style: { fg: 'white', bg: '#293541' } })
 
-// ─── Layout Grid ────────────────────────────────────────
-const grid = new contrib.grid({ rows: 12, cols: 12, screen })
+let stats = {}, proxy = {}, sources = {}, system, pm2, cloudflare
+let requests = [], frozen = null
+let tab = 'requests'
+let connection = 'Connecting'
+let scheduled = false
 
-// Title bar (row 0, cols 0-11)
-const titleBox = grid.set(0, 0, 1, 12, blessed.box, {
-  content: ' {bold}SHORTY{/bold} Observability Dashboard  {gray-fg}• Terminal{/gray-fg}',
-  tags: true,
-  style: {
-    fg: 'white',
-    bg: 'blue',
-    bold: true
-  }
-})
-
-// Stats bar (row 1, cols 0-11)
-const statsBox = grid.set(1, 0, 1, 12, blessed.box, {
-  content: ' Requests: 0 | Errors: 0 | Avg RT: 0ms | Connections: 0',
-  tags: true,
-  style: {
-    fg: 'white',
-    bg: 235
-  }
-})
-
-// Request log (row 2-8, cols 0-11)
-const requestLog = grid.set(2, 0, 7, 9, contrib.log, {
-  label: ' Live Request Feed ',
-  tags: true,
-  style: {
-    label: { fg: 'cyan', bold: true },
-    border: { fg: 'blue' },
-    fg: 'white'
-  },
-  scrollbar: {
-    style: { bg: 'blue' }
-  },
-  bufferLength: 200
-})
-
-// RPM Sparkline (row 2-4, cols 9-11)
-const sparkline = grid.set(2, 9, 3, 3, contrib.sparkline, {
-  label: ' Requests/min ',
-  tags: true,
-  style: {
-    label: { fg: 'cyan', bold: true },
-    border: { fg: 'blue' },
-    fg: 'green'
-  }
-})
-
-// Method breakdown (row 5-8, cols 9-11)
-const methodBar = grid.set(5, 9, 4, 3, contrib.bar, {
-  label: ' Methods ',
-  barWidth: 6,
-  barSpacing: 2,
-  xOffset: 0,
-  maxHeight: 100,
-  style: {
-    label: { fg: 'cyan', bold: true },
-    border: { fg: 'blue' }
-  }
-})
-
-// PM2 table (row 9-11, cols 0-5)
-const pm2Table = grid.set(9, 0, 3, 6, contrib.table, {
-  label: ' PM2 Processes ',
-  columnSpacing: 2,
-  columnWidth: [16, 10, 8, 12, 10, 10],
-  tags: true,
-  style: {
-    label: { fg: 'cyan', bold: true },
-    border: { fg: 'blue' },
-    header: { fg: 'yellow', bold: true },
-    cell: { fg: 'white' }
-  }
-})
-
-pm2Table.setData({
-  headers: ['Name', 'Status', 'CPU %', 'Memory', 'Restarts', 'Uptime'],
-  data: [['Waiting...', '-', '-', '-', '-', '-']]
-})
-
-// Cloudflare box (row 9-11, cols 6-11)
-const cfBox = grid.set(9, 6, 3, 6, blessed.box, {
-  label: ' Cloudflare Tunnel ',
-  tags: true,
-  content: ' Waiting for Cloudflare data...',
-  style: {
-    label: { fg: 'cyan', bold: true },
-    border: { fg: 'blue' },
-    fg: 'white'
-  }
-})
-
-// ─── Stats State ────────────────────────────────────────
-let totalRequests = 0
-let errorCount = 0
-let totalResponseTime = 0
-let rpmData = new Array(10).fill(0)
-let methodCounts = { GET: 0, POST: 0, PUT: 0, DELETE: 0, PATCH: 0 }
-
-function updateStatsBar() {
-  const avgRt = totalRequests > 0 ? Math.round(totalResponseTime / totalRequests) : 0
-  statsBox.setContent(
-    ` {bold}Requests:{/bold} {green-fg}${totalRequests}{/green-fg}` +
-    ` | {bold}Errors:{/bold} {red-fg}${errorCount}{/red-fg}` +
-    ` | {bold}Avg RT:{/bold} {yellow-fg}${avgRt}ms{/yellow-fg}` +
-    ` | {bold}Source:{/bold} ws://localhost:4000`
-  )
+// Strip terminal control characters and escape blessed markup in external strings.
+function safe(text) {
+  return blessed.escape(String(text ?? '—').replace(/[\x00-\x1f\x7f-\x9f]/g, ''))
 }
 
-function colorForMethod(method) {
-  switch (method) {
-    case 'GET': return '{green-fg}'
-    case 'POST': return '{yellow-fg}'
-    case 'PUT': return '{blue-fg}'
-    case 'DELETE': return '{red-fg}'
-    case 'PATCH': return '{magenta-fg}'
-    default: return '{white-fg}'
+function field(text, width) {
+  const cleaned = String(text ?? '—').replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+  const chars = Array.from(cleaned)
+  const clipped = chars.length > width ? chars.slice(0, width - 1).join('') + '…' : cleaned
+  return safe(clipped.padEnd(width))
+}
+
+function tint(text, color) {
+  return '{' + color + '-fg}' + text + '{/' + color + '-fg}'
+}
+
+function requestLines(width) {
+  const data = frozen ?? requests
+  const wide = width >= 100
+  const showIp = width >= 70
+  const pathWidth = Math.max(8, Math.min(wide ? 36 : 26, width - (wide ? 78 : showIp ? 53 : 38)))
+  const fields = [field('TIME', 8), field('VERB', 6), field('PATH', pathWidth), field('CODE', 4), field('LATENCY', 10)]
+  if (showIp) fields.push(field('CLIENT', wide ? 22 : 15))
+  fields.push('SOURCE')
+  if (wide) fields.push(' LOCATION')
+  const lines = [tint(fields.join('  '), 'cyan'), '']
+  for (const e of data) {
+    const statusColor = e.status >= 500 ? 'magenta' : e.status >= 400 ? 'red' : e.status >= 300 ? 'cyan' : 'green'
+    const methodColor = { GET:'green', POST:'yellow', PUT:'blue', DELETE:'red', PATCH:'magenta' }
+    const cells = [time(e.timestamp), tint(field(e.method, 6), methodColor[e.method] || 'white'),
+      field(e.path, pathWidth), tint(field(e.status, 4), statusColor), field(value(e.responseTime, ' ms'), 10)]
+    if (showIp) cells.push(field(e.ip, wide ? 22 : 15))
+    cells.push(field(e.source, 7))
+    if (wide) cells.push(safe(e.geo ? [e.geo.country, e.geo.city].filter(Boolean).join('/') : '—'))
+    lines.push(cells.join('  '))
   }
+  if (!data.length) lines.push('Waiting for requests')
+  return lines
 }
 
-function colorForStatus(status) {
-  if (status >= 500) return '{magenta-fg}'
-  if (status >= 400) return '{red-fg}'
-  if (status >= 300) return '{cyan-fg}'
-  if (status >= 200) return '{green-fg}'
-  return '{white-fg}'
-}
-
-function colorEndTag() {
-  return '{/}'
-}
-
-function formatBytes(bytes) {
-  if (!bytes || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
-}
-
-function formatUptime(ms) {
-  if (!ms) return '-'
-  const s = Math.floor((Date.now() - ms) / 1000)
-  if (s < 60) return s + 's'
-  if (s < 3600) return Math.floor(s / 60) + 'm'
-  if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'
-  return Math.floor(s / 86400) + 'd'
-}
-
-// ─── Handle Messages ────────────────────────────────────
-function handleMessage(data) {
-  switch (data.type) {
-    case 'snapshot':
-      if (data.stats) {
-        totalRequests = data.stats.totalRequests || 0
-        errorCount = data.stats.errorCount || 0
-        rpmData = data.stats.requestsPerMinute || rpmData
-        if (data.stats.methodCounts) methodCounts = { ...methodCounts, ...data.stats.methodCounts }
-        updateStatsBar()
-        updateCharts()
-      }
-      if (data.pm2) updatePm2(data.pm2)
-      if (data.cloudflare) updateCf(data.cloudflare)
-      break
-
-    case 'request':
-      handleRequest(data)
-      break
-
-    case 'stats':
-      totalRequests = data.totalRequests || totalRequests
-      errorCount = data.errorCount || errorCount
-      if (data.requestsPerMinute) rpmData = data.requestsPerMinute
-      if (data.methodCounts) methodCounts = { ...methodCounts, ...data.methodCounts }
-      updateStatsBar()
-      updateCharts()
-      break
-
-    case 'pm2':
-      updatePm2(data.processes)
-      break
-
-    case 'cloudflare':
-      updateCf(data.metrics)
-      break
+function infraLines(width) {
+  const labels = 'PROCESS               STATUS      CPU      MEMORY      RESTARTS  UPTIME'
+  const lines = [tint('PM2  ·  ' + safe(sources.pm2?.status ?? 'waiting'), 'cyan'), labels]
+  for (const p of pm2 ?? []) {
+    const age = p.status === 'online' && p.uptime ? uptime((Date.now() - p.uptime) / 1000) : '—'
+    lines.push([field(p.name, 20), field(p.status, 10), field(value(p.cpu, '%'), 7), field(bytes(p.memory), 10),
+      field(p.restarts, 7), age].join('  '))
   }
+  if (!pm2?.length) lines.push(pm2 ? 'No managed processes' : 'PM2 data unavailable')
+  const cf = tunnel(cloudflare)
+  lines.push('', tint('CLOUDFLARE TUNNEL  ·  ' + safe(sources.cloudflare?.status ?? 'waiting'), 'cyan'),
+    safe(cf.status) + '   HA connections ' + value(cf.connections) + '   Requests ' + value(cf.requests),
+    'Streams ' + value(cf.streams) + '   Mean QUIC RTT ' + value(cf.rtt, ' ms') + '   Edge ' + safe(cf.edges),
+    '', tint('NGINX ACCESS LOG  ·  ' + safe(sources.nginx?.status ?? 'waiting'), 'cyan'),
+    'Requests ' + value(proxy.totalRequests) + '   Errors ' + value(proxy.errorCount) + '   Body ' + bytes(proxy.totalBytes),
+    '', tint('SYSTEM', 'cyan'), 'CPU ' + value(system?.cpu, '%') + '   Memory ' + value(system?.memPercent, '%') + '   Uptime ' + uptime(system?.uptime))
+  return lines
+}
 
+function render() {
+  const width = screen.width - 4
+  header.setContent(' {bold}SHORTY{/bold}  /  Observability   ' + tint(safe(connection), connection === 'Live' ? 'green' : 'yellow'))
+  const items = ['Requests ' + value(stats.totalRequests), 'Errors ' + value(stats.errorCount),
+    'Mean ' + value(stats.avgResponseTime, ' ms'), 'P95 ' + value(stats.p95, ' ms')]
+  metrics.setContent(' {bold}' + items.join('   ') + '{/bold}\n ' + trafficLine(width))
+  panel.setLabel(tab === 'requests' ? ' Request stream' + (frozen ? ' · paused ' : ' ') : ' Infrastructure ')
+  panel.setContent((tab === 'requests' ? requestLines(width) : infraLines(width)).join('\n'))
+  footer.setContent(width < 78 ? ' 1 Feed   2 Infra   p Pause   ↑↓ Scroll   q Quit' :
+    ' 1 Request stream   2 Infrastructure   p Pause/resume feed   ↑↓ Scroll   q Quit')
   screen.render()
 }
 
-function handleRequest(event) {
-  const time = new Date(event.timestamp).toLocaleTimeString('en-US', { hour12: false })
-  const method = event.method || '???'
-  const path = (event.path || '/').substring(0, 30)
-  const status = event.status || 0
-  const rt = event.responseTime != null ? event.responseTime + 'ms' : '-'
-  const ip = event.ip || '-'
-  const geo = event.geo ? `${event.geo.country}/${event.geo.city}` : ''
-
-  const mc = colorForMethod(method)
-  const sc = colorForStatus(status)
-  const end = colorEndTag()
-
-  const line = `{gray-fg}${time}{/} ${mc}${method.padEnd(7)}${end} ${path.padEnd(30)} ${sc}${String(status).padEnd(4)}${end} ${rt.padStart(8)}  ${ip.padStart(15)}  {gray-fg}${geo}{/}`
-
-  requestLog.log(line)
-
-  totalRequests++
-  totalResponseTime += (event.responseTime || 0)
-  if (status >= 400) errorCount++
-  updateStatsBar()
+function trafficLine(width) {
+  const buckets = stats.requestsPerMinute ?? []
+  const peak = Math.max(1, ...buckets)
+  const graph = buckets.map(n => ' ▁▂▃▄▅▆▇█'[Math.ceil(n / peak * 8)]).join('')
+  const methods = Object.entries(stats.methodCounts ?? {}).filter(([, n]) => n > 0)
+  const labels = methods.map(([m, n]) => safe(m) + ' ' + value(n)).join('  ')
+  const traffic = 'req/min [' + tint(graph, 'green') + ']  now ' + value(buckets.at(-1))
+  return width < 70 ? traffic : traffic + '    ' + labels
 }
 
-function updateCharts() {
-  // Sparkline
-  sparkline.setData(['RPM'], [rpmData])
+function refresh() {
+  if (scheduled) return
+  scheduled = true
+  setImmediate(() => { scheduled = false; render() })
+}
 
-  // Method bar
-  const methods = Object.keys(methodCounts).filter(m => methodCounts[m] > 0)
-  if (methods.length > 0) {
-    methodBar.setData({
-      titles: methods,
-      data: methods.map(m => methodCounts[m])
-    })
+function handle(msg) {
+  switch (msg.type) {
+    case 'snapshot':
+      connection = 'Live'
+      stats = msg.stats
+      proxy = msg.proxy
+      sources = msg.sources
+      system = msg.system
+      pm2 = msg.pm2
+      cloudflare = msg.cloudflare
+      requests = msg.recentRequests.slice(0, 100)
+      break
+    case 'request':
+      requests.unshift(msg)
+      requests.length = Math.min(requests.length, 100)
+      break
+    case 'stats':
+      stats = msg
+      if (msg.proxy) proxy = msg.proxy
+      if (msg.sources) sources = msg.sources
+      break
+    case 'pm2': pm2 = msg.processes; break
+    case 'cloudflare': cloudflare = msg.metrics; break
+    case 'system': system = msg.metrics; break
+    default: return
   }
+  refresh()
 }
-
-function updatePm2(processes) {
-  if (!processes || !processes.length) return
-  const data = processes.map(p => [
-    p.name,
-    p.status,
-    String(p.cpu) + '%',
-    formatBytes(p.memory),
-    String(p.restarts),
-    formatUptime(p.uptime)
-  ])
-
-  pm2Table.setData({
-    headers: ['Name', 'Status', 'CPU %', 'Memory', 'Restarts', 'Uptime'],
-    data
-  })
-}
-
-function updateCf(metrics) {
-  if (!metrics) return
-
-  let totalReqs = 0
-  let activeStreams = 0
-
-  if (metrics['cloudflared_tunnel_total_requests']) {
-    for (const m of metrics['cloudflared_tunnel_total_requests']) {
-      totalReqs += m.value
-    }
-  }
-
-  if (metrics['cloudflared_tunnel_active_streams']) {
-    for (const m of metrics['cloudflared_tunnel_active_streams']) {
-      activeStreams += m.value
-    }
-  }
-
-  cfBox.setContent(
-    `\n  {bold}Tunnel Requests:{/bold}  {green-fg}${totalReqs.toLocaleString()}{/green-fg}\n` +
-    `  {bold}Active Streams:{/bold}   {cyan-fg}${activeStreams}{/cyan-fg}\n` +
-    `  {bold}Status:{/bold}           {green-fg}● Connected{/green-fg}`
-  )
-}
-
-// ─── WebSocket Connection ───────────────────────────────
-let reconnectTimer
 
 function connect() {
-  requestLog.log('{gray-fg}Connecting to ws://localhost:4000...{/}')
-
-  const ws = new WebSocket('ws://localhost:4000')
-
-  ws.on('open', () => {
-    requestLog.log('{green-fg}Connected to observability server{/}')
-    screen.render()
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer)
-      reconnectTimer = null
-    }
-  })
-
-  ws.on('message', (raw) => {
-    try {
-      const data = JSON.parse(raw.toString())
-      handleMessage(data)
-    } catch (e) {
-      // skip unparseable messages
-    }
-  })
-
-  ws.on('close', () => {
-    requestLog.log('{red-fg}Disconnected. Reconnecting in 3s...{/}')
-    screen.render()
-    reconnectTimer = setTimeout(connect, 3000)
-  })
-
-  ws.on('error', (err) => {
-    requestLog.log(`{red-fg}Connection error: ${err.message}{/}`)
-    screen.render()
+  const socket = new WebSocket(endpoint)
+  socket.on('message', raw => handle(JSON.parse(raw)))
+  socket.on('error', () => socket.close())
+  socket.on('close', () => {
+    connection = 'Offline · retrying'
+    refresh()
+    setTimeout(connect, 3000)
   })
 }
 
-// ─── Keyboard Shortcuts ─────────────────────────────────
-screen.key(['escape', 'q', 'C-c'], () => {
-  return process.exit(0)
-})
+function changeTab(name) {
+  tab = name
+  panel.setScroll(0)
+  render()
+}
 
-// ─── Start ──────────────────────────────────────────────
-updateStatsBar()
-updateCharts()
+screen.key(['1'], () => changeTab('requests'))
+screen.key(['2'], () => changeTab('infra'))
+screen.key(['tab'], () => changeTab(tab === 'requests' ? 'infra' : 'requests'))
+screen.key('p', () => {
+  frozen = frozen ? null : [...requests]
+  render()
+})
+screen.key(['up','down','pageup','pagedown'], (_, key) => {
+  const move = { up:-1, down:1, pageup:-panel.height + 3, pagedown:panel.height - 3 }
+  panel.scroll(move[key.name])
+  screen.render()
+})
+screen.key(['escape','q','C-c'], () => { screen.destroy(); process.exit(0) })
+screen.on('resize', refresh)
 connect()
-screen.render()
+render()
