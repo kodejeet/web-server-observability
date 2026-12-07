@@ -24,7 +24,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now shorty-stack.service
 ```
 
-Detach with Ctrl-B then D. Press 1 for requests, 2 for infrastructure, and P to freeze the feed. Open the [browser monitor](http://127.0.0.1:4000), [Prometheus](http://127.0.0.1:9090) or [Grafana dashboard](http://127.0.0.1:3000/d/shorty-observability) on the laptop.
+Switch between the custom monitor and PM2’s own monitor with Ctrl-B then N. Detach with Ctrl-B then D. Press 1 for requests, 2 for infrastructure, and P to freeze the feed. Open the [browser monitor](http://127.0.0.1:4000), [Prometheus](http://127.0.0.1:9090) or [Grafana dashboard](http://127.0.0.1:3000/d/shorty-observability) on the laptop.
 
 ![Terminal dashboard with sample traffic](screenshots/terminal.png)
 

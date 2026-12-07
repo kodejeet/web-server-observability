@@ -38,7 +38,10 @@ if [[ -x "$stack/bin/prometheus" ]]; then
     --storage.tsdb.retention.size 500MB --web.listen-address 127.0.0.1:9090
 fi
 if ! tmux has-session -t '=shorty-monitor' 2>/dev/null; then
-  tmux new-session -d -s shorty-monitor -c "$obs" -x 132 -y 34 'exec node terminal.js'
+  tmux new-session -d -s shorty-monitor -n requests -c "$obs" -x 132 -y 34 'exec node terminal.js'
+fi
+if ! tmux list-windows -t '=shorty-monitor' -F '#{window_name}' | grep -Fxq pm2; then
+  tmux new-window -d -t '=shorty-monitor' -n pm2 'exec pm2 monit'
 fi
 if [[ -x "$stack/grafana/usr/share/grafana/bin/grafana" ]] && ! [[ "$(pm2 pid shorty-grafana)" =~ ^[1-9][0-9]*$ ]]; then
   "$obs/scripts/start-grafana.sh"
