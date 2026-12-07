@@ -16,6 +16,14 @@ pm2 save
 tmux attach -t shorty-monitor
 ```
 
+For automatic recovery at user login on this laptop, install the included systemd user unit. Adjust its working directory if you move the checkout.
+
+```sh
+install -Dm644 scripts/shorty-stack.service ~/.config/systemd/user/shorty-stack.service
+systemctl --user daemon-reload
+systemctl --user enable --now shorty-stack.service
+```
+
 Detach with Ctrl-B then D. Press 1 for requests, 2 for infrastructure, and P to freeze the feed. Open the [browser monitor](http://127.0.0.1:4000), [Prometheus](http://127.0.0.1:9090) or [Grafana dashboard](http://127.0.0.1:3000/d/shorty-observability) on the laptop.
 
 ![Terminal dashboard with sample traffic](screenshots/terminal.png)

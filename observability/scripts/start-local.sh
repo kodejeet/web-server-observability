@@ -40,3 +40,6 @@ fi
 if ! tmux has-session -t '=shorty-monitor' 2>/dev/null; then
   tmux new-session -d -s shorty-monitor -c "$obs" -x 132 -y 34 'exec node terminal.js'
 fi
+if [[ -x "$stack/grafana/usr/share/grafana/bin/grafana" ]] && ! [[ "$(pm2 pid shorty-grafana)" =~ ^[1-9][0-9]*$ ]]; then
+  "$obs/scripts/start-grafana.sh"
+fi

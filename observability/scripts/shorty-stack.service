@@ -1,0 +1,16 @@
+[Unit]
+Description=Shorty local origin, tunnel and monitoring
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin
+Environment=SHORTY_LOCAL_DB=1
+WorkingDirectory=%h/projects/web-server/web-server-observability/observability
+ExecStart=/usr/bin/bash scripts/start-local.sh
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
