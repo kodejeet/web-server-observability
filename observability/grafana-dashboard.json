@@ -30,7 +30,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(http_requests_total[1m])) by (method)",
+          "expr": "sum(rate(http_requests_total{job=\"shorty\"}[1m])) by (method)",
           "legendFormat": "{{method}}",
           "refId": "A"
         }
@@ -55,7 +55,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(http_requests_total{status_code=~\"4..|5..\"}[5m])) / sum(rate(http_requests_total[5m])) * 100",
+          "expr": "(sum(rate(http_requests_total{job=\"shorty\",status_code=~\"4..|5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{job=\"shorty\"}[5m])), 1e-12) * 100",
           "refId": "A"
         }
       ]
@@ -73,13 +73,13 @@
       },
       "targets": [
         {
-          "expr": "sum(http_requests_total)",
+          "expr": "sum(http_requests_total{job=\"shorty\"})",
           "refId": "A"
         }
       ]
     },
     {
-      "title": "Active Connections",
+      "title": "Dashboard WebSocket Clients",
       "type": "gauge",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
@@ -98,7 +98,7 @@
       },
       "targets": [
         {
-          "expr": "active_connections",
+          "expr": "active_connections{job=\"shorty\"}",
           "refId": "A"
         }
       ]
@@ -121,17 +121,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))",
+          "expr": "histogram_quantile(0.50, sum(rate(http_request_duration_seconds_bucket{job=\"shorty\"}[5m])) by (le))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=\"shorty\"}[5m])) by (le))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))",
+          "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{job=\"shorty\"}[5m])) by (le))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -155,7 +155,7 @@
       },
       "targets": [
         {
-          "expr": "topk(10, sum(http_requests_total) by (route))",
+          "expr": "topk(10, sum(http_requests_total{job=\"shorty\"}) by (route))",
           "legendFormat": "{{route}}",
           "refId": "A"
         }
@@ -174,7 +174,7 @@
       },
       "targets": [
         {
-          "expr": "short_links_created_total",
+          "expr": "short_links_created_total{job=\"shorty\"}",
           "refId": "A"
         }
       ]
@@ -192,7 +192,7 @@
       },
       "targets": [
         {
-          "expr": "sum(short_link_redirects_total)",
+          "expr": "sum(short_link_redirects_total{job=\"shorty\"})",
           "refId": "A"
         }
       ]
@@ -221,7 +221,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(http_requests_total[1m])) by (status_code)",
+          "expr": "sum(rate(http_requests_total{job=\"shorty\"}[1m])) by (status_code)",
           "legendFormat": "{{status_code}}",
           "refId": "A"
         }
@@ -241,7 +241,7 @@
       },
       "targets": [
         {
-          "expr": "pm2_process_cpu_percent",
+          "expr": "pm2_process_cpu_percent{job=\"shorty\"}",
           "legendFormat": "{{name}}",
           "refId": "A"
         }
@@ -261,7 +261,7 @@
       },
       "targets": [
         {
-          "expr": "pm2_process_memory_bytes",
+          "expr": "pm2_process_memory_bytes{job=\"shorty\"}",
           "legendFormat": "{{name}}",
           "refId": "A"
         }
@@ -281,7 +281,7 @@
       },
       "targets": [
         {
-          "expr": "cloudflared_tunnel_total_requests",
+          "expr": "cloudflared_tunnel_total_requests{job=\"cloudflared\"}",
           "legendFormat": "Tunnel Requests",
           "refId": "A"
         }
@@ -306,7 +306,7 @@
       },
       "targets": [
         {
-          "expr": "sum(pm2_process_restarts_total)",
+          "expr": "sum(pm2_process_restarts_total{job=\"shorty\"})",
           "refId": "A"
         }
       ]

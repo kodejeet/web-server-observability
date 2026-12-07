@@ -1,152 +1,58 @@
 const express = require('express')
-const http = require('http')
+const http = require('node:http')
+const path = require('node:path')
+const os = require('node:os')
+const { access, constants } = require('node:fs')
+const { isIP } = require('node:net')
+const { createInterface } = require('node:readline')
+const { spawn, execFile } = require('node:child_process')
+const { promisify } = require('node:util')
 const { WebSocketServer } = require('ws')
-const path = require('path')
-const { spawn, exec } = require('child_process')
-const os = require('os')
-const geoip = require('geoip-lite')
 const promClient = require('prom-client')
+const { Traffic, normalize } = require('./traffic')
 
+const execFileAsync = promisify(execFile)
 const app = express()
 const server = http.createServer(app)
-const PORT = 4000
-
-app.use(express.json())
-app.use(express.static(path.join(__dirname, 'public')))
-
-// ─── WebSocket ──────────────────────────────────────────────────
-const wss = new WebSocketServer({ server })
-const clients = new Set()
-
-wss.on('connection', (ws) => {
-  clients.add(ws)
-  ws.on('close', () => clients.delete(ws))
-  ws.on('error', () => clients.delete(ws))
-  ws.send(JSON.stringify({
-    type: 'snapshot',
-    stats: getFullStats(),
-    pm2: lastPm2Data,
-    cloudflare: lastCloudflareData,
-    system: lastSystemData
-  }))
-})
-
-function broadcast(data) {
-  const msg = JSON.stringify(data)
-  for (const ws of clients) {
-    if (ws.readyState === 1) ws.send(msg)
-  }
-}
-
-// ─── Stats ──────────────────────────────────────────────────────
-const startTime = Date.now()
-
-let stats = {
-  totalRequests: 0,
-  errorCount: 0,
-  totalResponseTime: 0,
-  responseTimes: [],
-  methodCounts: { GET: 0, POST: 0, PUT: 0, DELETE: 0, PATCH: 0, OPTIONS: 0, HEAD: 0 },
-  statusCounts: {},
-  pathCounts: {},
-  ipCounts: {},
-  countryCounts: {},
-  recentRequests: [],
-  totalBytes: 0,
-  requestsPerMinute: [],
-  requestsPerSecond: new Array(60).fill(0),
-  statusSeries: { '2xx': new Array(10).fill(0), '3xx': new Array(10).fill(0), '4xx': new Array(10).fill(0), '5xx': new Array(10).fill(0) }
-}
-
+const traffic = new Traffic()
+const sources = Object.fromEntries(['nginx', 'pm2', 'cloudflare'].map(name =>
+  [name, { status: 'waiting', updatedAt: null }]))
 let lastPm2Data = null
 let lastCloudflareData = null
 let lastSystemData = null
 
-// Percentile calculation
-function percentile(arr, p) {
-  if (!arr.length) return 0
-  const sorted = [...arr].sort((a, b) => a - b)
-  const idx = Math.ceil(p / 100 * sorted.length) - 1
-  return sorted[Math.max(0, idx)]
+function sourceStatus(name, status) {
+  sources[name] = { status, updatedAt: new Date().toISOString() }
 }
-
-function getFullStats() {
-  const uptime = Date.now() - startTime
-  const topRoutes = Object.entries(stats.pathCounts)
-    .sort((a, b) => b[1].count - a[1].count)
-    .slice(0, 10)
-    .map(([path, data]) => ({
-      path,
-      count: data.count,
-      avgTime: data.totalTime > 0 ? Math.round(data.totalTime / data.count) : 0,
-      errors: data.errors
-    }))
-
-  const topIPs = Object.entries(stats.ipCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 8)
-    .map(([ip, count]) => ({ ip, count }))
-
-  const topCountries = Object.entries(stats.countryCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 8)
-    .map(([country, count]) => ({ country, count }))
-
+function snapshot() {
   return {
-    totalRequests: stats.totalRequests,
-    errorCount: stats.errorCount,
-    avgResponseTime: stats.totalRequests > 0
-      ? Math.round(stats.totalResponseTime / stats.totalRequests) : 0,
-    errorRate: stats.totalRequests > 0
-      ? ((stats.errorCount / stats.totalRequests) * 100).toFixed(1) : '0.0',
-    p50: percentile(stats.responseTimes, 50),
-    p95: percentile(stats.responseTimes, 95),
-    p99: percentile(stats.responseTimes, 99),
-    activeConnections: clients.size,
-    methodCounts: stats.methodCounts,
-    statusCounts: stats.statusCounts,
-    requestsPerMinute: stats.requestsPerMinute,
-    requestsPerSecond: stats.requestsPerSecond,
-    statusSeries: stats.statusSeries,
-    topRoutes,
-    topIPs,
-    topCountries,
-    totalBytes: stats.totalBytes,
-    uptime
+    stats: traffic.stats(wss.clients.size), recentRequests: traffic.recentRequests.slice(0, 50),
+    pm2: lastPm2Data, cloudflare: lastCloudflareData, system: lastSystemData,
+    proxy: traffic.proxy, sources
   }
 }
-
-// RPM buckets
-const minuteBuckets = new Array(10).fill(0)
-let currentMinute = Math.floor(Date.now() / 60000)
-
-function tickMinuteBucket() {
-  const now = Math.floor(Date.now() / 60000)
-  while (currentMinute < now) {
-    minuteBuckets.push(0)
-    minuteBuckets.shift()
-    // shift status series too
-    for (const k of Object.keys(stats.statusSeries)) {
-      stats.statusSeries[k].push(0)
-      stats.statusSeries[k].shift()
-    }
-    currentMinute++
+function localRequest(req) {
+  // Reject cross-origin browser reads of this local operator dashboard.
+  const host = req.headers.host || ''
+  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host) &&
+    (!req.headers.origin || req.headers.origin === 'http://' + host)
+}
+app.use((req, res, next) => localRequest(req) ? next() : res.sendStatus(403))
+app.use(express.json({ limit: '32kb' }))
+app.use(express.static(path.join(__dirname, 'public')))
+const wss = new WebSocketServer({ server, verifyClient: ({ req }) => localRequest(req) })
+wss.on('connection', ws => {
+  ws.on('error', () => ws.terminate())
+  ws.send(JSON.stringify({ type: 'snapshot', ...snapshot() }))
+})
+function broadcast(data) {
+  if (!wss.clients.size) return
+  const message = JSON.stringify(data)
+  for (const ws of wss.clients) {
+    if (ws.bufferedAmount > 1024 * 1024) ws.terminate()
+    else if (ws.readyState === ws.OPEN) ws.send(message)
   }
 }
-
-// RPS buckets
-let currentSecond = Math.floor(Date.now() / 1000)
-function tickSecondBucket() {
-  const now = Math.floor(Date.now() / 1000)
-  while (currentSecond < now) {
-    stats.requestsPerSecond.push(0)
-    stats.requestsPerSecond.shift()
-    currentSecond++
-  }
-}
-
-setInterval(tickMinuteBucket, 5000)
-setInterval(tickSecondBucket, 1000)
 
 // ─── System Metrics ─────────────────────────────────────────────
 let prevCpuInfo = os.cpus()
@@ -207,16 +113,16 @@ const httpRequestDuration = new promClient.Histogram({
   buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
   registers: [register]
 })
-const activeConnectionsGauge = new promClient.Gauge({
+new promClient.Gauge({
   name: 'active_connections', help: 'Active WebSocket connections',
-  registers: [register], collect() { this.set(clients.size) }
+  registers: [register], collect() { this.set(wss.clients.size) }
 })
 const shortLinksCreated = new promClient.Counter({
   name: 'short_links_created_total', help: 'Total short links created', registers: [register]
 })
 const shortLinkRedirects = new promClient.Counter({
   name: 'short_link_redirects_total', help: 'Total short link redirects',
-  labelNames: ['slug'], registers: [register]
+  registers: [register]
 })
 const pm2CpuGauge = new promClient.Gauge({
   name: 'pm2_process_cpu_percent', help: 'PM2 CPU%',
@@ -236,211 +142,139 @@ metricsApp.get('/metrics', async (req, res) => {
   res.set('Content-Type', register.contentType)
   res.end(await register.metrics())
 })
-metricsApp.listen(9091, () => console.log('Metrics: :9091/metrics'))
+const metricsServer = metricsApp.listen(Number(process.env.METRICS_PORT || 9091), '127.0.0.1', () => {
+  console.log('Metrics listening on 127.0.0.1:' + metricsServer.address().port)
+})
 
-// ─── Ingest ─────────────────────────────────────────────────────
+
+const proxyRequests = new promClient.Counter({
+  name: 'shorty_nginx_requests_total', help: 'Requests observed in the configured access log',
+  labelNames: ['status_code'], registers: [register]
+})
+const proxyBytes = new promClient.Counter({
+  name: 'shorty_nginx_response_bytes_total', help: 'Body bytes in the configured access log',
+  registers: [register]
+})
+
 app.post('/ingest', (req, res) => {
-  processEvent(req.body)
+  const event = normalize(req.body)
+  if (!event) return res.status(400).json({ error: 'Invalid Express request observation' })
+  const row = traffic.record(event)
+  if (row) {
+    const { method, route, status, responseTime, outcome } = row
+    httpRequestsTotal.inc({ method, route, status_code: String(status) })
+    if (responseTime !== null) httpRequestDuration.observe({ method, route }, responseTime / 1000)
+    if (outcome === 'link_created') shortLinksCreated.inc()
+    if (outcome === 'link_redirected') shortLinkRedirects.inc()
+    broadcast(row)
+  }
   res.sendStatus(204)
 })
 
-function processEvent(event) {
-  const { method, path: reqPath, status, responseTime, ip, source, bytes } = event
-
-  let geo = null
-  if (ip) {
-    const lookup = geoip.lookup(ip)
-    if (lookup) {
-      geo = { country: lookup.country, city: lookup.city || 'Unknown', ll: lookup.ll }
-      stats.countryCounts[lookup.country] = (stats.countryCounts[lookup.country] || 0) + 1
-    }
+function watchNginx() {
+  const file = process.env.NGINX_ACCESS_LOG || '/var/log/nginx/access.log'
+  const tail = spawn('tail', ['-F', '-n', '0', '--', file], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let closed = false
+  const check = () => access(file, constants.R_OK, err => sourceStatus('nginx', err || closed ? 'unavailable' : 'ok'))
+  check()
+  const timer = setInterval(check, 5000)
+  createInterface({ input: tail.stdout }).on('line', line => {
+    const match = /^(\S+)\s+\S+\s+\S+\s+\[[^\]]+\]\s+"(\S+)\s+(\S+)\s+[^"]+"\s+(\d{3})\s+(\d+)/.exec(line)
+    if (!match) return
+    const [, addr, method, target, status, bytes] = match
+    const event = normalize({ method, path: target, status: Number(status), bytes: Number(bytes), ip: isIP(addr) ? addr : null })
+    if (!event) return
+    event.source = 'nginx'
+    proxyRequests.inc({ status_code: status })
+    proxyBytes.inc(event.bytes)
+    broadcast(traffic.record(event))
+  })
+  tail.stderr.on('data', () => check())
+  const stopped = () => {
+    closed = true
+    clearInterval(timer)
+    sourceStatus('nginx', 'unavailable')
   }
-
-  stats.totalRequests++
-  if (status >= 400) stats.errorCount++
-  if (responseTime != null) {
-    stats.totalResponseTime += responseTime
-    stats.responseTimes.push(responseTime)
-    if (stats.responseTimes.length > 5000) stats.responseTimes = stats.responseTimes.slice(-2500)
-  }
-  if (method && stats.methodCounts.hasOwnProperty(method)) stats.methodCounts[method]++
-  stats.statusCounts[status] = (stats.statusCounts[status] || 0) + 1
-  stats.totalBytes += (bytes || 0)
-
-  if (ip) stats.ipCounts[ip] = (stats.ipCounts[ip] || 0) + 1
-
-  // Path tracking
-  if (reqPath) {
-    if (!stats.pathCounts[reqPath]) stats.pathCounts[reqPath] = { count: 0, totalTime: 0, errors: 0 }
-    stats.pathCounts[reqPath].count++
-    stats.pathCounts[reqPath].totalTime += (responseTime || 0)
-    if (status >= 400) stats.pathCounts[reqPath].errors++
-  }
-
-  // Time buckets
-  tickMinuteBucket()
-  minuteBuckets[minuteBuckets.length - 1]++
-  tickSecondBucket()
-  stats.requestsPerSecond[stats.requestsPerSecond.length - 1]++
-
-  // Status series
-  if (status >= 200 && status < 300) stats.statusSeries['2xx'][stats.statusSeries['2xx'].length - 1]++
-  else if (status >= 300 && status < 400) stats.statusSeries['3xx'][stats.statusSeries['3xx'].length - 1]++
-  else if (status >= 400 && status < 500) stats.statusSeries['4xx'][stats.statusSeries['4xx'].length - 1]++
-  else if (status >= 500) stats.statusSeries['5xx'][stats.statusSeries['5xx'].length - 1]++
-
-  // Prometheus
-  if (method && reqPath) {
-    httpRequestsTotal.inc({ method, route: reqPath, status_code: String(status) })
-    httpRequestDuration.observe({ method, route: reqPath }, (responseTime || 0) / 1000)
-    if (method === 'POST' && reqPath === '/url') shortLinksCreated.inc()
-    if (method === 'GET' && reqPath.match(/^\/[a-zA-Z0-9_-]+$/) && reqPath !== '/' &&
-      !reqPath.startsWith('/login') && !reqPath.startsWith('/signup') &&
-      !reqPath.startsWith('/url') && !reqPath.startsWith('/user') &&
-      !reqPath.startsWith('/assets') && !reqPath.startsWith('/logout') &&
-      status >= 300 && status < 400) {
-      shortLinkRedirects.inc({ slug: reqPath.slice(1) })
-    }
-  }
-
-  const enrichedEvent = {
-    type: 'request',
-    timestamp: new Date().toISOString(),
-    source: source || 'express',
-    method, path: reqPath, status, responseTime, ip, geo
-  }
-
-  stats.recentRequests.unshift(enrichedEvent)
-  if (stats.recentRequests.length > 200) stats.recentRequests.length = 200
-
-  stats.requestsPerMinute = [...minuteBuckets]
-
-  broadcast(enrichedEvent)
-  broadcast({ type: 'stats', ...getFullStats() })
+  tail.on('error', stopped)
+  tail.on('close', stopped)
+  // tail -F keeps its file descriptor open across rotation. Terminate it with the collector.
+  process.on('exit', () => tail.kill())
 }
 
-// ─── Nginx Log Watcher ──────────────────────────────────────────
-function startNginxWatcher() {
-  const logPath = '/var/log/nginx/access.log'
+async function pollPm2() {
+  let rows = null
   try {
-    const tail = spawn('tail', ['-f', '-n', '0', logPath])
-    tail.stdout.on('data', (data) => {
-      const lines = data.toString().split('\n').filter(Boolean)
-      for (const line of lines) {
-        const parsed = parseNginxLine(line)
-        if (parsed) {
-          processEvent({
-            source: 'nginx', method: parsed.method, path: parsed.path,
-            status: parsed.status, responseTime: null, ip: parsed.ip, bytes: parsed.bytes
-          })
-        }
-      }
-    })
-    tail.stderr.on('data', (d) => console.error('Nginx watcher error:', d.toString()))
-    tail.on('error', (err) => console.warn('Nginx watcher unavailable:', err.message))
-    console.log('Nginx log watcher started')
-  } catch (err) { console.warn('Nginx watcher failed:', err.message) }
-}
-
-function parseNginxLine(line) {
-  const match = line.match(
-    /^(\S+)\s+\S+\s+\S+\s+\[.*?\]\s+"(\S+)\s+(\S+)\s+\S+"\s+(\d+)\s+(\d+)/
-  )
-  if (!match) return null
-  return {
-    ip: match[1] === '-' ? null : match[1],
-    method: match[2], path: match[3],
-    status: parseInt(match[4], 10),
-    bytes: parseInt(match[5], 10) || 0
+    const { stdout } = await execFileAsync('pm2', ['jlist'], { timeout: 4000, maxBuffer: 8 * 1024 * 1024 })
+    rows = JSON.parse(stdout).map(p => ({
+      name: p.name, status: p.pm2_env?.status || 'unknown', cpu: p.monit.cpu,
+      memory: p.monit.memory, restarts: p.pm2_env.restart_time, uptime: p.pm2_env.pm_uptime
+    }))
+  } catch {
+    // PM2 may be offline, or its socket may belong to a different user.
   }
+  lastPm2Data = rows
+  sourceStatus('pm2', rows ? 'ok' : 'unavailable')
+  pm2CpuGauge.reset()
+  pm2MemoryGauge.reset()
+  pm2RestartsCounter.reset()
+  for (const p of rows || []) {
+    if (Number.isFinite(p.cpu)) pm2CpuGauge.set({ name: p.name }, p.cpu)
+    if (Number.isFinite(p.memory)) pm2MemoryGauge.set({ name: p.name }, p.memory)
+    if (Number.isFinite(p.restarts)) pm2RestartsCounter.set({ name: p.name }, p.restarts)
+  }
+  broadcast({ type: 'pm2', processes: rows, sources })
 }
 
-// ─── PM2 ────────────────────────────────────────────────────────
-function startPm2Polling() {
-  setInterval(() => {
-    exec('pm2 jlist', (err, stdout) => {
-      if (err || !stdout) return
-      try {
-        const processes = JSON.parse(stdout)
-        const pm2Data = processes.map(p => ({
-          name: p.name,
-          status: p.pm2_env?.status || 'unknown',
-          cpu: p.monit?.cpu || 0,
-          memory: p.monit?.memory || 0,
-          restarts: p.pm2_env?.restart_time || 0,
-          uptime: p.pm2_env?.pm_uptime || 0
-        }))
-        for (const p of pm2Data) {
-          pm2CpuGauge.set({ name: p.name }, p.cpu)
-          pm2MemoryGauge.set({ name: p.name }, p.memory)
-          pm2RestartsCounter.set({ name: p.name }, p.restarts)
-        }
-        lastPm2Data = pm2Data
-        broadcast({ type: 'pm2', processes: pm2Data })
-      } catch (e) { }
-    })
-  }, 5000)
-  console.log('PM2 polling started (5s)')
-}
-
-// ─── Cloudflare ─────────────────────────────────────────────────
-function startCloudflareScraper() {
-  setInterval(async () => {
-    try {
-      const res = await fetch('http://127.0.0.1:20241/metrics')
-      const text = await res.text()
-      lastCloudflareData = parsePrometheusText(text)
-      broadcast({ type: 'cloudflare', metrics: lastCloudflareData })
-    } catch (err) { }
-  }, 5000)
-  console.log('Cloudflare scraper started (5s)')
-}
-
-function parsePrometheusText(text) {
-  const metrics = {}
+function parseTunnelMetrics(text) {
+  const metrics = Object.create(null)
   for (const line of text.split('\n')) {
-    if (line.startsWith('#') || !line.trim()) continue
-    const match = line.match(/^([a-zA-Z_:][a-zA-Z0-9_:]*?)(?:\{(.*?)\})?\s+(.+?)(?:\s+\d+)?$/)
-    if (match) {
-      const [, name, labels, value] = match
-      if (!metrics[name]) metrics[name] = []
-      metrics[name].push({ labels: labels ? parseLabels(labels) : {}, value: parseFloat(value) })
+    const match = /^((?:cloudflared_tunnel_|quic_client_)[\w:]+)(?:\{(.*)\})?\s+(\S+)(?:\s+\d+)?$/.exec(line)
+    if (!match) continue
+    const [, name, rawLabels = '', rawValue] = match
+    const value = Number(rawValue)
+    if (!Number.isFinite(value)) continue
+    const labels = Object.create(null)
+    for (const [, key, label] of rawLabels.matchAll(/(\w+)="((?:\\.|[^"\\])*)"/g)) {
+      labels[key] = label.replace(/\\(["\\n])/g, (_, c) => c === 'n' ? '\n' : c)
     }
+    ;(metrics[name] ||= []).push({ labels, value })
   }
   return metrics
 }
-
-function parseLabels(str) {
-  const labels = {}
-  let m
-  const re = /(\w+)="([^"]*?)"/g
-  while ((m = re.exec(str))) labels[m[1]] = m[2]
-  return labels
+async function pollTunnel() {
+  try {
+    const url = process.env.CLOUDFLARED_METRICS_URL || 'http://127.0.0.1:20241/metrics'
+    const response = await fetch(url, { signal: AbortSignal.timeout(4000) })
+    if (!response.ok) throw new Error('Tunnel metrics HTTP failure')
+    const metrics = parseTunnelMetrics(await response.text())
+    if (!Object.keys(metrics).length) throw new Error('Missing tunnel metrics')
+    lastCloudflareData = metrics
+  } catch {
+    lastCloudflareData = null
+  }
+  sourceStatus('cloudflare', lastCloudflareData ? 'ok' : 'unavailable')
+  broadcast({ type: 'cloudflare', metrics: lastCloudflareData, sources })
 }
 
-// ─── API ────────────────────────────────────────────────────────
-app.get('/api/stats', (req, res) => {
-  res.json({
-    stats: getFullStats(),
-    pm2: lastPm2Data,
-    cloudflare: lastCloudflareData,
-    system: lastSystemData
-  })
-})
-
+app.get('/api/stats', (req, res) => res.json(snapshot()))
 app.get('/api/recent', (req, res) => {
-  const since = parseInt(req.query.since) || 0
-  const recent = since
-    ? stats.recentRequests.filter(r => new Date(r.timestamp).getTime() > since)
-    : stats.recentRequests.slice(0, 50)
-  res.json({ requests: recent })
+  const since = Number(req.query.since) || 0
+  const requests = since
+    ? traffic.recentRequests.filter(row => Date.parse(row.timestamp) > since)
+    : traffic.recentRequests.slice(0, 50)
+  res.json({ requests })
 })
 
-// ─── Start ──────────────────────────────────────────────────────
-server.listen(PORT, () => {
-  console.log(`Observability server: :${PORT}`)
-  console.log(`Dashboard: http://localhost:${PORT}`)
-  startNginxWatcher()
-  startPm2Polling()
-  startCloudflareScraper()
+server.listen(Number(process.env.OBS_PORT || 4000), '127.0.0.1', () => {
+  console.log('Observability server running on 127.0.0.1:' + server.address().port)
+  watchNginx()
+  pollPm2()
+  pollTunnel()
+  setInterval(pollPm2, 5000)
+  setInterval(pollTunnel, 5000)
+  setInterval(() => {
+    if (wss.clients.size) broadcast({ type: 'stats', ...traffic.stats(wss.clients.size), proxy: traffic.proxy, sources })
+  }, 750)
 })
+process.once('SIGTERM', () => process.exit(0))
+process.once('SIGINT', () => process.exit(0))
