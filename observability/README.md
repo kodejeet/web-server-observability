@@ -56,3 +56,11 @@ The traffic check sends seven controlled public requests and matches method, pat
 If the public site fails, first check the two readiness responses above. Inspect `pm2 logs shorty` for the app, `pm2 logs shorty-nginx` for the proxy and `pm2 logs shorty-tunnel` for the connector. The configured tunnel command is `cloudflared tunnel --metrics 127.0.0.1:20241 run shorty-laptop`. The launcher already starts it. The active hostname rule in `~/.cloudflared/config.yml` points to port 8081. The previous ingress configuration is backed up beside it as `config.before-shorty-loopback.yml`. The older `~/shorty` symlink is a system Nginx configuration file.
 
 [Ten local infrastructure projects and their acceptance tests](ROADMAP.md)
+
+## Verified on 7 December 2026
+
+Seven public smoke requests matched seven Express observations. A separate signed-in flow matched all 14 HTTP responses by ID, method, path and status across PM2 logs, the WebSocket and REST history. One GET and one HEAD to the new short link produced one recorded click. Prometheus reported one creation and one redirect. The test account was removed.
+
+Grafana returned finite samples for all 15 expressions across its 13 panels through the provisioned Prometheus data source. Cloudflare reported four healthy tunnel connections. The login service was enabled and started in the current session.
+
+![Grafana showing Shorty traffic and process metrics](screenshots/grafana.png)
